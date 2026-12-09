@@ -878,6 +878,9 @@ runtime_dir = Path(sys.argv[2])
 node_name = sys.argv[3]
 
 for config_var, replacements in manifest.items():
+    # In LMCache MP mode there is no LMCache config file; the server command consumes the manifest.
+    if config_var not in os.environ:
+        continue
     source = Path(os.environ[config_var])
     target = runtime_dir / f"{source.stem}.{node_name}{source.suffix}"
 
@@ -1672,6 +1675,36 @@ function launch_lmcache_controller()
   ${lmcache_controller_cmd} > "${RESULTS_DIR}/lmcache_controller.log" 2>&1
 }
 
+_localize_lmcache_mp_cmd() {
+  local manifest="${RESULTS_DIR}/runtime/$(_current_node_name).json"
+  if [[ ! -f "$manifest" ]]; then
+    manifest="${RESULTS_DIR}/runtime/${SLURMD_NODENAME:-$(hostname)}.json"
+  fi
+
+  python3 - "$manifest" "$lmcache_mp_cmd" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+manifest_path, cmd = Path(sys.argv[1]), sys.argv[2]
+manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
+
+for replacements in manifest.values():
+    for token, value in replacements.items():
+        # YAML-format manifests carry a JSON-quoted value; swap it for the quoted token in the JSON arg.
+        if value.startswith('"'):
+            cmd = cmd.replace(f'"{token}"', value)
+        cmd = cmd.replace(token, value)
+
+leftover = sorted(set(re.findall(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", cmd)))
+if leftover:
+    raise SystemExit(f"Unresolved tokens in LMCache MP server cmd: {', '.join(leftover)} (manifest: {manifest_path})")
+
+print(cmd)
+PY
+}
+
 _lmcache_mp_server_ready() {
   (echo > "/dev/tcp/127.0.0.1/${lmcache_mp_port}") >/dev/null 2>&1 || return 1
   python3 - "${lmcache_mp_http_port}" <<'PY' >/dev/null 2>&1
@@ -1688,6 +1721,13 @@ function launch_lmcache_mp_server()
   if [[ -z "${lmcache_mp_cmd}" ]]; then
     return 0
   fi
+
+  local localized_cmd
+  if ! localized_cmd="$(_localize_lmcache_mp_cmd)"; then
+    mark_failed "Failed to localize the LMCache MP server cmd"
+    return 1
+  fi
+  lmcache_mp_cmd="${localized_cmd}"
 
   _check_free_port_or_die "LMCache MP server" "${lmcache_mp_port}"
   _check_free_port_or_die "LMCache MP HTTP server" "${lmcache_mp_http_port}"
