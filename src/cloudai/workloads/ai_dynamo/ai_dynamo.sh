@@ -39,6 +39,10 @@ declare -A aiperf_accuracy_args
 declare -A aiperf_accuracy_config
 
 lmcache_controller_cmd=""
+lmcache_mp_cmd=""
+lmcache_mp_port=6555
+lmcache_mp_http_port=18080
+lmcache_mp_ready_timeout=600
 SHARED_NODE_DISAGG="false"
 
 declare -A dynamo_args
@@ -378,6 +382,14 @@ _parse_cli_pairs() {
         decode_config["${key#--decode-}"]="$2" ;;
       --lmcache-controller-cmd)
         lmcache_controller_cmd="$2" ;;
+      --lmcache-mp-cmd)
+        lmcache_mp_cmd="$2" ;;
+      --lmcache-mp-port)
+        lmcache_mp_port="$2" ;;
+      --lmcache-mp-http-port)
+        lmcache_mp_http_port="$2" ;;
+      --lmcache-mp-ready-timeout)
+        lmcache_mp_ready_timeout="$2" ;;
       --genai_perf-args-*)
         genai_perf_args["--${key#--genai_perf-args-}"]="$2" ;;
       --genai_perf-*)
@@ -635,6 +647,7 @@ _dump_args() {
   log "Decode args:\n$(arg_array_to_string decode_args)"
   log "LMCache config file: ${LMCACHE_CONFIG_FILE:-}"
   log "LMCache controller cmd: ${lmcache_controller_cmd}"
+  log "LMCache MP server cmd: ${lmcache_mp_cmd}"
   log "GenAI config params:\n$(arg_array_to_string genai_perf_config)"
   log "GenAI-Perf args:\n$(arg_array_to_string genai_perf_args)"
   log "AIPerf config params:\n$(arg_array_to_string aiperf_config)"
@@ -1506,6 +1519,14 @@ _resolve_aiperf_server_metrics_urls() {
       urls="${urls},http://${node}:${dynamo_args["dcgm-exporter-port"]}/metrics"
     done
   fi
+
+  if [[ -n "${lmcache_mp_cmd}" ]]; then
+    local lmcache_mp_nodes
+    lmcache_mp_nodes=$(echo "${decode_config["node-list"]:-},${prefill_config["node-list"]:-}" | tr ',' '\n' | awk 'NF && !seen[$0]++' | paste -sd,)
+    for node in $lmcache_mp_nodes; do
+      urls="${urls},http://${node}:${lmcache_mp_http_port}/metrics"
+    done
+  fi
   IFS="$IFS_SAVE"
 
   echo "$urls"
@@ -1651,6 +1672,54 @@ function launch_lmcache_controller()
   ${lmcache_controller_cmd} > "${RESULTS_DIR}/lmcache_controller.log" 2>&1
 }
 
+_lmcache_mp_server_ready() {
+  (echo > "/dev/tcp/127.0.0.1/${lmcache_mp_port}") >/dev/null 2>&1 || return 1
+  python3 - "${lmcache_mp_http_port}" <<'PY' >/dev/null 2>&1
+import sys
+import urllib.request
+
+with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/healthcheck", timeout=2) as response:
+    raise SystemExit(0 if response.status == 200 else 1)
+PY
+}
+
+function launch_lmcache_mp_server()
+{
+  if [[ -z "${lmcache_mp_cmd}" ]]; then
+    return 0
+  fi
+
+  _check_free_port_or_die "LMCache MP server" "${lmcache_mp_port}"
+  _check_free_port_or_die "LMCache MP HTTP server" "${lmcache_mp_http_port}"
+
+  local log_file="${RESULTS_DIR}/lmcache_mp_server_$(_current_node_name).log"
+  log "Launching LMCache MP server (log: ${log_file}): ${lmcache_mp_cmd}"
+  # The server owns its config through CLI flags; an inherited in-process config or Prometheus
+  # multiprocess dir from the worker environment would change its behavior.
+  env -u LMCACHE_CONFIG_FILE -u PROMETHEUS_MULTIPROC_DIR bash -c "exec ${lmcache_mp_cmd}" > "${log_file}" 2>&1 &
+  local pid=$!
+
+  local deadline=$((SECONDS + lmcache_mp_ready_timeout))
+
+  while (( SECONDS < deadline )); do
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      tail -n 50 "${log_file}" >&2
+      mark_failed "LMCache MP server exited before becoming ready. See ${log_file}"
+      return 1
+    fi
+
+    if _lmcache_mp_server_ready; then
+      log "LMCache MP server is ready (PID ${pid}, port ${lmcache_mp_port}, HTTP port ${lmcache_mp_http_port})"
+      return 0
+    fi
+
+    sleep 2
+  done
+
+  mark_failed "LMCache MP server did not become ready within ${lmcache_mp_ready_timeout}s. See ${log_file}"
+  return 1
+}
+
 function log_gpu_utilization()
 {
   # Check if nvidia-smi is available
@@ -1773,6 +1842,10 @@ function main()
     launch_etcd &
     launch_nats &
     wait_for_etcd
+  fi
+
+  if _is_decode_node || _is_prefill_node; then
+    launch_lmcache_mp_server || perform_exit 1
   fi
 
   # Router readiness depends on worker registration, so launch workers before ingress.

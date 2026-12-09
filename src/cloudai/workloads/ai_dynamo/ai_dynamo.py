@@ -486,6 +486,81 @@ class LMCacheController(BaseModel):
     cmd: str
 
 
+class LMCacheMPServer(BaseModel):
+    """
+    Standalone LMCache multiprocess server started on every worker node before the vLLM workers.
+
+    Workers reach it through `LMCacheMPConnector` in their `kv-transfer-config`; keep `lmcache.mp.port`
+    there equal to `port`. Keys in `args` become `lmcache server` flags: `true` -> `--key`,
+    `false` -> `--no-key`, a list repeats the flag, a table is passed as JSON (e.g. `l2-adapter`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cmd: str = "lmcache server"
+    host: str = "0.0.0.0"
+    port: int = 6555
+    http_port: int = Field(
+        default=18080,
+        serialization_alias="http-port",
+        validation_alias=AliasChoices("http-port", "http_port"),
+    )
+    ready_timeout: int = Field(
+        default=600,
+        serialization_alias="ready-timeout",
+        validation_alias=AliasChoices("ready-timeout", "ready_timeout"),
+    )
+    args: dict[str, Any] = Field(default_factory=dict)
+    extra_args: str = Field(
+        default="",
+        serialization_alias="extra-args",
+        validation_alias=AliasChoices("extra-args", "extra_args"),
+    )
+
+    def _render_flag(self, key: str, value: Any) -> list[str]:
+        flag = f"--{key.replace('_', '-')}"
+
+        if isinstance(value, bool):
+            return [flag] if value else [f"--no-{flag[2:]}"]
+
+        if isinstance(value, list):
+            return [part for item in value for part in self._render_flag(key, item)]
+
+        if isinstance(value, dict):
+            return [flag, json.dumps(value)]
+
+        return [flag, str(value)]
+
+    def server_cmd(self) -> str:
+        """Full `lmcache server` command line, shell-quoted."""
+        parts = [
+            "--host",
+            self.host,
+            "--port",
+            str(self.port),
+            "--http-host",
+            self.host,
+            "--http-port",
+            str(self.http_port),
+        ]
+
+        for key, value in self.args.items():
+            parts.extend(self._render_flag(key, value))
+
+        quoted = " ".join(shlex.quote(part) for part in parts)
+
+        return " ".join(part for part in (self.cmd, quoted, self.extra_args) if part)
+
+    def script_args(self) -> list[str]:
+        """`ai_dynamo.sh` arguments that launch this server on the worker nodes."""
+        return [
+            f"--lmcache-mp-cmd {shlex.quote(self.server_cmd())}",
+            f"--lmcache-mp-port {self.port}",
+            f"--lmcache-mp-http-port {self.http_port}",
+            f"--lmcache-mp-ready-timeout {self.ready_timeout}",
+        ]
+
+
 class AIDynamoCmdArgs(CmdArgs):
     """Arguments for AI Dynamo."""
 
@@ -503,6 +578,7 @@ class AIDynamoCmdArgs(CmdArgs):
     hicache: dict | None = None
     lmcache: dict | None = None
     lmcache_controller: LMCacheController | None = None
+    lmcache_mp: LMCacheMPServer | None = None
     genai_perf: GenAIPerf = Field(default_factory=GenAIPerf)
     aiperf: AIPerf = Field(default_factory=AIPerf)
     aiperf_phases: list[AIPerfPhase] | None = None

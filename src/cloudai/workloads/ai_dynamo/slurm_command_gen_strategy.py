@@ -508,6 +508,7 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
             args.append(f"--storage-cache-dir {td.cmd_args.storage_cache_dir}")
         if td.cmd_args.lmcache_controller:
             args.append(f"--lmcache-controller-cmd {shlex.quote(td.cmd_args.lmcache_controller.cmd)}")
+        args.extend(td.cmd_args.lmcache_mp.script_args() if td.cmd_args.lmcache_mp else [])
 
         args.extend(
             self._get_toml_args(
