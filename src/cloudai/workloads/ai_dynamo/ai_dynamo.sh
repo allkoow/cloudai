@@ -1729,6 +1729,15 @@ function launch_lmcache_mp_server()
   fi
   lmcache_mp_cmd="${localized_cmd}"
 
+  # File-backed L2 adapters take their directory from the same placeholder as the in-process config.
+  if [[ "${lmcache_mp_cmd}" == *"{storage_cache_dir}"* ]]; then
+    local storage_cache_dir
+    storage_cache_dir="$(lmcache_storage_cache_dir)"
+    mkdir -p "${storage_cache_dir}"
+    chmod 755 "${storage_cache_dir}"
+    lmcache_mp_cmd="${lmcache_mp_cmd//\{storage_cache_dir\}/${storage_cache_dir}}"
+  fi
+
   _check_free_port_or_die "LMCache MP server" "${lmcache_mp_port}"
   _check_free_port_or_die "LMCache MP HTTP server" "${lmcache_mp_http_port}"
 
