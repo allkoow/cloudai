@@ -1791,7 +1791,8 @@ function launch_workload()
   local script="${workload_config_ref["--script"]}"
   export FRONTEND_URL="${dynamo_args["url"]}"
   export AIPERF_MODEL="${dynamo_args["model"]}"
-  export AIPERF_ENDPOINT="${dynamo_args["endpoint"]}"
+  # aiperf >= 0.14 reads AIPERF_ENDPOINT as its nested endpoint settings and rejects a plain path.
+  export CLOUDAI_AIPERF_ENDPOINT="${dynamo_args["endpoint"]}"
   export AIPERF_FAILURE_MARKER="${FATAL_ERROR_MARKER}"
   export AIPERF_SERVER_METRICS_URLS="$(_resolve_aiperf_server_metrics_urls)"
 
