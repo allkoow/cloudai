@@ -1496,7 +1496,7 @@ _resolve_aiperf_server_metrics_urls() {
   node_index=0
   for node in ${decode_config["node-list"]:-}; do
     if _role_uses_vllm_multinode_dp decode || [[ $((node_index % decode_nodes_per_worker)) -eq 0 ]]; then
-      for i in $(seq 0 $(( decode_workers_per_node - 1 ))); do
+      for ((i = 0; i < decode_workers_per_node; i++)); do
         urls="${urls},http://${node}:$((base_system_port + i))/metrics"
       done
     fi
@@ -1506,12 +1506,23 @@ _resolve_aiperf_server_metrics_urls() {
   node_index=0
   for node in ${prefill_config["node-list"]:-}; do
     if _role_uses_vllm_multinode_dp prefill || [[ $((node_index % prefill_nodes_per_worker)) -eq 0 ]]; then
-      for i in $(seq 0 $(( prefill_workers_per_node - 1 ))); do
+      for ((i = 0; i < prefill_workers_per_node; i++)); do
         urls="${urls},http://${node}:$((base_system_port + prefill_system_port_offset + i))/metrics"
       done
     fi
     node_index=$((node_index + 1))
   done
+
+  if [[ -n "$mp_port" ]]; then
+    # Prefill and decode can share a node, but there is only one MP server per node.
+    local -A mp_seen=()
+    local mp_nodes="${decode_config["node-list"]:-},${prefill_config["node-list"]:-}"
+    for node in $mp_nodes; do
+      [[ -z "$node" || -n "${mp_seen[$node]:-}" ]] && continue
+      mp_seen[$node]=1
+      urls="${urls},http://${node}:${mp_http_port}/metrics"
+    done
+  fi
 
   if [[ "${dynamo_args["dcgm-exporter-enabled"],,}" == "true" ]]; then
     local dcgm_nodes="${decode_config["node-list"]:-},${prefill_config["node-list"]:-}"
@@ -1798,6 +1809,8 @@ import os
 import sys
 from pathlib import Path
 
+# Keep the standalone server's counters separate from worker multiprocess metrics.
+os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
 command = json.loads(Path(sys.argv[1]).read_text())
 argv = [json.dumps(arg) if isinstance(arg, dict) else arg for arg in command] + sys.argv[3:]
 Path(sys.argv[2]).write_text(json.dumps(argv, indent=2))

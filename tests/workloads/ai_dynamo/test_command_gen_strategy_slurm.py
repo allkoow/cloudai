@@ -166,6 +166,7 @@ def test_mp_server_command(strategy: AIDynamoSlurmCommandGenStrategy) -> None:
     assert not any(arg.startswith(("--mp-coordinator-port", "--mp-p2p-port")) for arg in args)
     command = json.loads((strategy.test_run.output_path / "lmcache-mp-server.json").read_text())
     assert command[:4] == ["lmcache", "server", "--l1-size-gb", "4"]
+    assert command[command.index("--http-host") + 1] == "127.0.0.1"
     assert [command[index + 1] for index, flag in enumerate(command) if flag == "--l2-adapter"] == [
         adapter,
         {"type": "fs"},
@@ -185,6 +186,23 @@ def test_mp_server_command(strategy: AIDynamoSlurmCommandGenStrategy) -> None:
         assert unrolled.cmd_args.lmcache_mp == td.cmd_args.lmcache_mp
     with pytest.raises(ValueError, match="without legacy"):
         AIDynamoCmdArgs.model_validate({**config, "lmcache": {}, "lmcache_mp": {}})
+
+
+def test_mp_auto_metrics_exposes_only_http_to_frontend(strategy: AIDynamoSlurmCommandGenStrategy) -> None:
+    td = strategy.td
+    td.cmd_args = AIDynamoCmdArgs.model_validate(
+        {
+            **td.cmd_args.model_dump(),
+            "workloads": "aiperf.sh",
+            "lmcache_mp": {"http_port": 18080},
+            "aiperf_phases": [{"name": "fill"}, {"name": "read", "args": {"server-metrics": "auto"}}],
+        }
+    )
+    args = strategy._gen_script_args(td)
+    command = json.loads((strategy.test_run.output_path / "lmcache-mp-server.json").read_text())
+    assert "--mp-http-port 18080" in args
+    assert command[command.index("--http-host") + 1] == "0.0.0.0"
+    assert command[command.index("--host") + 1] == "127.0.0.1"
 
 
 def test_mp_worker_connector_wiring(strategy: AIDynamoSlurmCommandGenStrategy) -> None:

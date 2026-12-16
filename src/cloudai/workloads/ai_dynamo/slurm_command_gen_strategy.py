@@ -524,7 +524,15 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
             "--port",
             str(mp.port),
         ]
-        command.extend(["--http-host", "0.0.0.0" if mp.p2p else "127.0.0.1", "--http-port", str(mp.http_port)])
+        # AIPerf runs on the frontend and scrapes each worker node by hostname.
+        cmd_args = self.td.cmd_args
+        phases = cmd_args.aiperf_phases or [AIPerfPhase(name="aiperf")]
+        auto_metrics = "aiperf.sh" in cmd_args.workloads_list and any(
+            self._resolve_aiperf_phase(phase).args.model_dump(by_alias=True).get("server-metrics") == "auto"
+            for phase in phases
+        )
+        http_host = "0.0.0.0" if mp.p2p or auto_metrics else "127.0.0.1"
+        command.extend(["--http-host", http_host, "--http-port", str(mp.http_port)])
         for adapter in mp.l2_adapters:
             command.extend(["--l2-adapter", adapter])
         for option, value in [
