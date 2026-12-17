@@ -17,6 +17,7 @@
 import copy
 import datetime
 import re
+import subprocess
 from pathlib import Path
 from typing import Generator, Optional, cast
 from unittest.mock import Mock, patch
@@ -332,12 +333,30 @@ def test_single_tr_block(sleep_tr: TestRun, slurm_system: SlurmSystem) -> None:
 
     tdef = cast(SleepTestDefinition, sleep_tr.test)
     assert block == (
+        "(\n"
+        "export GLOBAL_VAR=global_value\n"
+        "export LOCAL_VAR=local_value\n"
         f"srun -N1 "
         f"--output={sleep_tr.output_path.absolute()}/stdout.txt "
         f"--error={sleep_tr.output_path.absolute()}/stderr.txt "
         f'--export=ALL --mpi=pmix -N{sleep_tr.num_nodes} bash -c "source {sleep_tr.output_path.absolute()}/env_vars.sh;'
-        f' sleep {tdef.cmd_args.seconds}"'
+        f' sleep {tdef.cmd_args.seconds}"\n'
+        ") || exit $?"
     )
+
+
+def test_single_tr_failure_stops_batch(sleep_tr: TestRun, slurm_system: SlurmSystem) -> None:
+    runner = SingleSbatchRunner(
+        mode="run",
+        system=slurm_system,
+        test_scenario=TestScenario(name="scenario", test_runs=[sleep_tr]),
+        output_path=slurm_system.output_path,
+    )
+    script = "\n".join(["srun() { return 7; }", runner.get_single_tr_block(sleep_tr), "echo unexpected-continuation"])
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    assert result.returncode == 7
+    assert not result.stdout
 
 
 @pytest.mark.parametrize(

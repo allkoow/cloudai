@@ -14,8 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import json
 import shlex
+import subprocess
 from datetime import date
 from pathlib import Path
 from typing import cast
@@ -415,6 +417,42 @@ def test_gen_startup_srun_command_runs_on_bare_metal_by_default(
     assert "--container-mounts=" not in command
     assert f"{strategy.test_run.output_path.absolute()}/runtime/" in command
     assert "/cloudai_run_results/runtime/" not in command
+
+
+@pytest.mark.parametrize("mp_first", [False, True])
+def test_single_sbatch_isolates_mp_environment(slurm_system: SlurmSystem, test_run: TestRun, mp_first: bool) -> None:
+    runs = [copy.deepcopy(test_run) for _ in range(3)]
+    expected = []
+
+    for index, run in enumerate(runs):
+        run.name = f"run_{index}"
+        run.output_path = test_run.output_path / run.name
+        run.output_path.mkdir(parents=True)
+        td = cast(AIDynamoTestDefinition, run.test)
+        enabled = (index % 2 == 0) == mp_first
+        td.cmd_args = AIDynamoCmdArgs.model_validate(
+            {**td.cmd_args.model_dump(), "lmcache_mp": {} if enabled else None}
+        )
+        expected.append("/cloudai_run_results/lmcache-mp-server.json" if enabled else "unset")
+
+    runner = SingleSbatchRunner(
+        mode="run",
+        system=slurm_system,
+        test_scenario=TestScenario(name="scenario", test_runs=runs),
+        output_path=slurm_system.output_path,
+    )
+    script = "\n".join(
+        [
+            "scontrol() { echo node0; }",
+            'srun() { printf "%s\\n" "${LMCACHE_MP_CONFIG_FILE-unset}"; }',
+            runner.get_global_env_vars(),
+            *(runner.get_single_tr_block(run) for run in runs),
+            'printf "%s\\n" "${LMCACHE_MP_CONFIG_FILE-unset}"',
+        ]
+    )
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+
+    assert result.stdout.splitlines() == [*expected, "unset"]
 
 
 def test_single_sbatch_includes_startup_srun_in_test_block(slurm_system: SlurmSystem, test_run: TestRun) -> None:
